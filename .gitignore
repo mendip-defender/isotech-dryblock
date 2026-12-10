@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+.buildenv/
+build/
+dist/
+.pytest_cache/
+*.csv

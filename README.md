@@ -61,6 +61,27 @@ To build it yourself instead, double-click **`build_exe.bat`**. It needs Python 
 
 ---
 
+## 3a. Master probe (channel 2) and probe loggers
+
+**Master probe.** On "Site" models the built-in indicator for the external master probe sits on the same COM port at **address 2**, and the controller is on address 1. Tick **Read master probe (ch2) at address 2** in the Instrument box; the scan ticks it automatically when address 2 answers. The app then reads the controller and the indicator one after the other every second. Both big readings appear on the same screen, along with **Master − block**. The master probe is drawn on the graph and logged to the CSV. Under Stability alert, **Based on** lets you trigger stability, and programmed-run dwells, on the master probe instead of the block.
+
+**Pico loggers.** Click **🌡 Probe loggers... → Add...** on the toolbar:
+
+* **Pico TC-08 (USB):** pick the thermocouple type per channel (Type K is the default for channels 1 to 4). It needs Pico's driver on the PC. Install **PicoSDK (64-bit)** or **PicoLog 6** from picotech.com/downloads. Close PicoLog first, because only one program can open the TC-08 at a time.
+* **Pico PT-104, original RS232 model:** pick the COM port and set each channel to PT100, PT1000, 0–500 Ω or 0–10 kΩ. No driver is needed; the app talks to it directly.
+
+Loggers are shared by all tabs. Each tab's **Probes / channels** tab lists every channel with its reading, **− Block** and **− Master**. Tick a channel to graph and log it on that tab. Each ticked channel adds `<channel>_degC` and `<channel>_minus_block_degC` columns to the CSV, and changing the ticks starts a new CSV file. Any channel can also be picked under **Based on** for the stability alert.
+
+### Not confirmed: please check these
+
+* **Indicator registers.** The master-probe reading uses the same Modbus PV register (1) as the controller, at address 2. If it reads wrong or not at all, tell me what the Events tab shows.
+* **PT-104 (RS232).** This is built from Pico's PT-104 User's Guide: 2400 baud 8N1, powered from RTS (+) and DTR (−), and readings streamed in 5-byte blocks. Two details are undocumented:
+  * The byte order of the calibration values. The app picks the order that gives a sensible reference resistance, and it logs the values on the Events tab.
+  * The position of the mains-frequency bit. The two manual issues disagree.
+
+  Some USB-RS232 adapters can't supply enough power on RTS/DTR. If the PT-104 isn't found, try an FTDI-based adapter.
+* **TC-08.** This uses Pico's documented driver functions, but it hasn't been run against a real unit.
+
 ## 4. Protocol details: what is confirmed and what you need to check
 
 I could not get IsoTech's comms technical note; the manuals say it is in their online document library. So parts of the protocol come from the standard Eurotherm documentation. The controller inside these blocks is a Eurotherm, and the Venus manual credits Eurotherm for the controller section.
@@ -83,7 +104,7 @@ I could not get IsoTech's comms technical note; the manuals say it is in their o
 4. **Full-resolution values.** The app first reads temperatures as IEEE floats from Eurotherm's float area (address 0x8000 + 2 × parameter). If the controller refuses, it falls back to whole numbers scaled by the decimal-places setting. The Venus comms config shows "Comms Resolution = FULL", which suggests the float area will work.
 5. **EI-Bisynch mnemonics** (only used if the scan falls back to them): PV, SL (setpoint), OP, II.
 6. **Venus "Advanced" models** (the touch-screen Europa/Venus/Calisto) talk over **Ethernet**, not RS232. This app is for the 4000-series Basic/Site units with the RS422/RS232 port.
-7. **Site models with a built-in indicator** have the indicator at address 2. The app controls the controller (address 1). Reading the indicator's reference channel is a possible later addition.
+7. **Site models with a built-in indicator** have the indicator at address 2. The app reads it as the master probe; see section 3a.
 
 **Quick check, about 2 minutes per unit:**
 
@@ -108,15 +129,8 @@ isotech_dryblock/
   program.py       programmed-run engine (pure logic, unit tested)
   datalog.py       CSV logging
   notify.py        sound
-  probes.py        interface for extra probe sources (future Pico TC-08 / PT-104)
-  gui/             PySide6 + pyqtgraph user interface
+  probes.py        Pico TC-08 (USB, via usbtc08.dll) and RS232 PT-104 drivers + simulators
+  gui/             PySide6 + pyqtgraph user interface (probe_hub.py = shared Pico loggers)
 tests/             pytest tests (run: python -m pytest tests)
 examples/          example program
 ```
-
-### Planned: comparing test probes (Pico TC-08, PT-104)
-
-`probes.py` defines a `ProbeSource` interface. The plan is for each dry-block tab to hold any number of probe sources. Each one plots as an extra line on the graph and adds `<channel>_degC` and `<channel>_minus_block_degC` columns to the CSV. The stability check can also be pointed at a probe channel.
-
-* **TC-08** (USB) will use Pico's official SDK.
-* Your **PT-104 is the older RS232 model**, so it will be a pyserial driver like the dry-block ones rather than the current USB SDK. Its command set needs confirming from the old PT-104 manual.

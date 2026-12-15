@@ -7,6 +7,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from ..detect import ProbeConfig, connect
+from ..protocol import DRIVERS
 
 
 class DeviceWorker(QObject):
@@ -25,6 +26,9 @@ class DeviceWorker(QObject):
         self.timer: QTimer | None = None
         self.failures = 0
         self._last_reconnect = 0.0
+        self.master_address = 0        # 0 = off
+        self.master_driver = None
+        self.master_failures = 0
 
     @Slot()
     def start(self):
@@ -53,6 +57,31 @@ class DeviceWorker(QObject):
         if self.driver:
             self.driver.close()
         self.driver = None
+        self.master_driver = None
+
+    @Slot(int)
+    def set_master(self, address: int):
+        """Also read the indicator / master probe at this address on the same port."""
+        self.master_address = address
+        self.master_driver = None
+        self.master_failures = 0
+
+    def _read_master(self):
+        if not self.master_address or self.driver is None:
+            return None
+        if self.master_driver is None:
+            self.master_driver = DRIVERS[self.probe.protocol](self.driver.ser, self.master_address)
+        try:
+            v = self.master_driver.read_pv()
+            if self.master_failures >= 3:
+                self.error.emit(f"Master probe (address {self.master_address}) is answering again")
+            self.master_failures = 0
+            return v
+        except Exception as e:  # noqa: BLE001
+            self.master_failures += 1
+            if self.master_failures == 3:
+                self.error.emit(f"Master probe (address {self.master_address}) not answering: {e}")
+            return None
 
     @Slot()
     def poll(self):
@@ -61,7 +90,9 @@ class DeviceWorker(QObject):
                 self._open()
             return
         try:
-            self.reading.emit(self.driver.poll())
+            r = self.driver.poll()
+            r.master = self._read_master()
+            self.reading.emit(r)
             if self.failures >= 3:
                 self.connected.emit(True)
             self.failures = 0
@@ -97,3 +128,51 @@ class DeviceWorker(QObject):
         if self.timer:
             self.timer.stop()
         self._close()
+
+
+class ProbeWorker(QObject):
+    """Polls one ProbeSource (Pico logger) in its own thread."""
+
+    values = Signal(object, float, dict)      # source, time, {channel: degC}
+    error = Signal(object, str)
+    opened = Signal(object, list)              # source, channel names
+
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.timer = None
+        self.failures = 0
+        self.ok = False
+
+    @Slot()
+    def start(self):
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll)
+        try:
+            self.source.open()
+            self.ok = True
+            self.opened.emit(self.source, self.source.channels())
+        except Exception as e:  # noqa: BLE001
+            self.error.emit(self.source, f"Could not open {self.source.describe()}: {e}")
+            return
+        self.timer.start(int(self.source.interval_s * 1000))
+
+    @Slot()
+    def poll(self):
+        try:
+            vals = self.source.read()
+            self.failures = 0
+            self.values.emit(self.source, time.time(), vals)
+        except Exception as e:  # noqa: BLE001
+            self.failures += 1
+            if self.failures in (3, 60):
+                self.error.emit(self.source, f"{self.source.describe()}: {e}")
+
+    @Slot()
+    def stop(self):
+        if self.timer:
+            self.timer.stop()
+        try:
+            self.source.close()
+        except Exception:
+            pass

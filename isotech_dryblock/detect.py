@@ -35,6 +35,9 @@ DEFAULT_PROBES = [
 ]
 
 
+MASTER_ADDRESS = 2   # IsoTech "Site" models: built-in indicator / master probe
+
+
 @dataclass
 class Found:
     port: str
@@ -45,7 +48,11 @@ class Found:
 
     def summary(self) -> str:
         model = self.info.model_guess or "unknown controller"
-        return f"{self.port}: {model}, {self.probe.label()}, PV {self.pv:.2f} °C"
+        txt = f"{self.port}: {model}, {self.probe.label()}, PV {self.pv:.2f} °C"
+        if "master_pv" in self.info.extra:
+            txt += f", master probe (addr {self.info.extra['master_address']}) " \
+                   f"{self.info.extra['master_pv']:.3f} °C"
+        return txt
 
 
 def list_ports(include_sim: bool = False) -> list[tuple[str, str]]:
@@ -91,6 +98,18 @@ def probe_port(port: str, probes=None, timeout: float = 0.25,
             info = drv.read_info()
             if log:
                 log(f"  {port}: answered on {pc.label()}")
+            if pc.address != MASTER_ADDRESS:
+                try:
+                    mv = DRIVERS[pc.protocol](drv.ser, MASTER_ADDRESS).read_pv()
+                    if -100.0 < mv < 1500.0:
+                        info.extra["master_address"] = MASTER_ADDRESS
+                        info.extra["master_pv"] = mv
+                        if log:
+                            log(f"  {port}: indicator (master probe) answered on address "
+                                f"{MASTER_ADDRESS}: {mv:.3f} °C")
+                except Exception as e:  # noqa: BLE001
+                    if log:
+                        log(f"  {port}: no indicator on address {MASTER_ADDRESS} ({e})")
             return pc, pv2, info
         except Exception as e:  # noqa: BLE001 - any failure means "not this config"
             if log:

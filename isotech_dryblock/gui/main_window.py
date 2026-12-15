@@ -19,6 +19,7 @@ from ..detect import DEFAULT_PROBES, Found, ProbeConfig, list_ports, scan
 from ..notify import play_sound
 from ..simulator import SIM_PROFILES, set_sim_speed
 from .device_panel import DevicePanel
+from .probe_hub import LoggersDialog, ProbeHub
 
 APP = "IsoTech Dry Block Controller"
 
@@ -158,6 +159,9 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(make_icon())
         self.resize(1400, 860)
         self.panels: list[DevicePanel] = []
+        self.hub = ProbeHub(self)
+        self.hub.error.connect(self._hub_msg)
+        self.hub.info.connect(lambda m: self._hub_msg(m, error=False))
 
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
@@ -189,6 +193,9 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         a = QAction("Data folder...", self)
         a.triggered.connect(self.choose_folder)
+        tb.addAction(a)
+        a = QAction("🌡 Probe loggers...", self)
+        a.triggered.connect(self.loggers)
         tb.addAction(a)
         a = QAction("Test alert", self)
         a.triggered.connect(lambda: self.notify("Test", "This is how a stability alert looks.",
@@ -237,7 +244,8 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             for f in dlg.selected():
                 if f.port not in self.open_ports():
-                    self.add_device(f.port, f.probe, f.info.model_guess)
+                    self.add_device(f.port, f.probe, f.info.model_guess,
+                                    f.info.extra.get("master_address", 0))
 
     def manual(self):
         dlg = ManualDialog(self, self.chk_sim.isChecked())
@@ -250,11 +258,13 @@ class MainWindow(QMainWindow):
                 return
             self.add_device(port, pc, "")
 
-    def add_device(self, port: str, probe: ProbeConfig, model: str):
+    def add_device(self, port: str, probe: ProbeConfig, model: str,
+                   master_address: int | None = None):
         default = {"SIM-FASTCAL": "FastCal (sim)", "SIM-VENUS": "Venus (sim)",
                    "SIM-BISYNCH": "Bisynch (sim)"}.get(port, port)
         name = self.settings.value(f"names/{port}", default, str)
-        panel = DevicePanel(port, probe, name, self.notify, self.settings)
+        panel = DevicePanel(port, probe, name, self.notify, self.settings, hub=self.hub,
+                            master_address=master_address)
         panel.title_changed.connect(self._retitle)
         self.panels.append(panel)
         for i in reversed(range(self.tabs.count())):
@@ -291,6 +301,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP, "New logs will be written to\n" + d +
                                     "\n(logs already open continue where they are).")
 
+    def loggers(self):
+        used = lambda: self.open_ports() | {getattr(s, "port", "") for s in self.hub.sources()}
+        LoggersDialog(self, self.hub, self.chk_sim.isChecked(), used).exec()
+
+    def _hub_msg(self, text: str, error: bool = True):
+        self.statusBar().showMessage(text, 30000)
+        for p in self.panels:
+            p.log_event(text, error=error)
+        if error and not self.panels:
+            QMessageBox.warning(self, "Probe logger", text)
+
     def closeEvent(self, e):
         if any(p.runner.running for p in self.panels):
             if QMessageBox.question(self, APP, "A programmed run is in progress. Quit anyway? "
@@ -300,6 +321,7 @@ class MainWindow(QMainWindow):
                 return
         for p in self.panels:
             p.shutdown()
+        self.hub.shutdown()
         self.tray.hide()
         e.accept()
 
@@ -320,7 +342,8 @@ def main(argv=None):
         probe = DEFAULT_PROBES[0]
         if port.upper() in SIM_PROFILES and SIM_PROFILES[port.upper()]["protocol"] == "bisynch":
             probe = ProbeConfig("bisynch", 9600, 7, "E", 1)
-        w.add_device(port.upper() if port.upper().startswith("SIM") else port, probe, "")
+        sim = port.upper().startswith("SIM")
+        w.add_device(port.upper() if sim else port, probe, "", 2 if sim else None)
     return app.exec()
 
 

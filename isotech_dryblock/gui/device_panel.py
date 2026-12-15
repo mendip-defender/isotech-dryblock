@@ -12,7 +12,8 @@ from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
@@ -23,6 +24,11 @@ from ..protocol import InstrumentInfo, Reading
 from ..stability import StabilityConfig, StabilityMonitor
 from .worker import DeviceWorker
 
+MASTER = "Master probe"
+EXTRA_COLOURS = ["#d9480f", "#2b8a3e", "#862e9c", "#c2255c", "#0b7285", "#e67700",
+                 "#5c940d", "#364fc7", "#a61e4d", "#087f5b", "#5f3dc4", "#495057"]
+STALE_S = 15.0
+
 SPANS = [("10 min", 600), ("30 min", 1800), ("1 hour", 3600), ("4 hours", 14400),
          ("12 hours", 43200), ("All", 0)]
 MAX_POINTS = 200_000
@@ -31,11 +37,21 @@ MAX_POINTS = 200_000
 class DevicePanel(QWidget):
     request_sp = Signal(float)
     request_info = Signal()
+    request_master = Signal(int)
     title_changed = Signal(object, str)
 
     def __init__(self, port: str, probe: ProbeConfig, name: str, notify, settings: QSettings,
-                 parent=None):
+                 hub=None, master_address: int | None = None, parent=None):
         super().__init__(parent)
+        self.hub = hub
+        if master_address is None:
+            master_address = int(settings.value(f"master/{port}", 0))
+        self.master_address = master_address
+        self.extra_hist: dict[str, list[float]] = {}
+        self.extra_curves: dict = {}
+        self.channel_rows: dict[str, int] = {}
+        self._log_cols: list[str] = []
+        self._src_label = "Block"
         self.port, self.probe, self.notify_fn, self.settings = port, probe, notify, settings
         self.device_name = name
         self.info = InstrumentInfo()
@@ -50,6 +66,9 @@ class DevicePanel(QWidget):
         self._closed = False
         self._build_ui()
         self._start_worker()
+        self._refresh_channels()
+        if hub is not None:
+            hub.channels_changed.connect(self._refresh_channels)
         if self.chk_log.isChecked():
             self._start_log()
 
@@ -61,6 +80,11 @@ class DevicePanel(QWidget):
 
         # left column ------------------------------------------------------
         left = QWidget()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(left)
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
 
@@ -74,6 +98,20 @@ class DevicePanel(QWidget):
         self.lbl_info = QLabel("-")
         self.lbl_info.setWordWrap(True)
         f.addRow("Controller", self.lbl_info)
+        hh = QHBoxLayout()
+        self.chk_master = QCheckBox("Read master probe (ch2) at address")
+        self.chk_master.setToolTip("IsoTech 'Site' models have a built-in indicator for the "
+                                   "external master probe on address 2 of the same port.")
+        self.spin_master = QSpinBox()
+        self.spin_master.setRange(1, 99)
+        self.spin_master.setValue(self.master_address or 2)
+        self.chk_master.setChecked(bool(self.master_address))
+        hh.addWidget(self.chk_master)
+        hh.addWidget(self.spin_master)
+        hh.addStretch(1)
+        f.addRow(hh)
+        self.chk_master.toggled.connect(self._master_changed)
+        self.spin_master.valueChanged.connect(self._master_changed)
         lv.addWidget(g)
 
         g = QGroupBox("Readings")
@@ -84,24 +122,43 @@ class DevicePanel(QWidget):
         big.setBold(True)
         self.lbl_pv.setFont(big)
         self.lbl_pv.setAlignment(Qt.AlignCenter)
-        grid.addWidget(self.lbl_pv, 0, 0, 1, 2)
+        cap = QLabel("Block (controller, ch1)")
+        cap.setStyleSheet("color:#1f5fbf;font-weight:bold")
+        grid.addWidget(cap, 0, 0, 1, 2)
+        grid.addWidget(self.lbl_pv, 1, 0, 1, 2)
+        self.master_box = QWidget()
+        mb = QGridLayout(self.master_box)
+        mb.setContentsMargins(0, 0, 0, 0)
+        cap = QLabel("Master probe (indicator, ch2)")
+        cap.setStyleSheet(f"color:{EXTRA_COLOURS[0]};font-weight:bold")
+        mb.addWidget(cap, 0, 0, 1, 2)
+        self.lbl_master = QLabel("--.--- °C")
+        self.lbl_master.setFont(big)
+        self.lbl_master.setAlignment(Qt.AlignCenter)
+        mb.addWidget(self.lbl_master, 1, 0, 1, 2)
+        mb.addWidget(QLabel("Master − block"), 2, 0)
+        self.lbl_master_dev = QLabel("-")
+        self.lbl_master_dev.setAlignment(Qt.AlignRight)
+        mb.addWidget(self.lbl_master_dev, 2, 1)
+        self.master_box.setVisible(bool(self.master_address))
+        grid.addWidget(self.master_box, 2, 0, 1, 2)
         self.lbl_state = QLabel("-")
         self.lbl_state.setAlignment(Qt.AlignCenter)
         self.lbl_state.setStyleSheet("padding:4px;border-radius:4px;background:#ddd;font-weight:bold")
-        grid.addWidget(self.lbl_state, 1, 0, 1, 2)
+        grid.addWidget(self.lbl_state, 3, 0, 1, 2)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
         self.bar.setMaximumHeight(8)
-        grid.addWidget(self.bar, 2, 0, 1, 2)
+        grid.addWidget(self.bar, 4, 0, 1, 2)
         self.vals = {}
         for i, (k, label) in enumerate([("sp", "Setpoint"), ("wsp", "Working setpoint"),
                                         ("dev", "Deviation"), ("spread", "Spread (window)"),
                                         ("out", "Output"), ("inband", "Time in band")]):
-            grid.addWidget(QLabel(label), 3 + i, 0)
+            grid.addWidget(QLabel(label), 5 + i, 0)
             lab = QLabel("-")
             lab.setAlignment(Qt.AlignRight)
-            grid.addWidget(lab, 3 + i, 1)
+            grid.addWidget(lab, 5 + i, 1)
             self.vals[k] = lab
         lv.addWidget(g)
 
@@ -140,6 +197,10 @@ class DevicePanel(QWidget):
         self.cmb_mode.addItem("Not moving (spread ≤ 2×band)", "spread")
         self.cmb_mode.setCurrentIndex(0 if cfg.mode == "setpoint" else 1)
         f.addRow("Criterion", self.cmb_mode)
+        self.cmb_src = QComboBox()
+        self.cmb_src.addItem("Block (controller)", "block")
+        self.cmb_src.currentIndexChanged.connect(self._stability_changed)
+        f.addRow("Based on", self.cmb_src)
         self.chk_notify = QCheckBox("Desktop notification")
         self.chk_notify.setChecked(self.settings.value("notify/popup", True, bool))
         self.chk_sound = QCheckBox("Sound")
@@ -168,8 +229,8 @@ class DevicePanel(QWidget):
         self.lbl_logfile.setStyleSheet("color:#666;font-size:9pt")
         lv.addWidget(self.lbl_logfile)
         lv.addStretch(1)
-        left.setMinimumWidth(300)
-        split.addWidget(left)
+        scroll.setMinimumWidth(390)
+        split.addWidget(scroll)
 
         # right column -----------------------------------------------------
         right = QSplitter(Qt.Vertical)
@@ -213,6 +274,18 @@ class DevicePanel(QWidget):
 
         tabs = QTabWidget()
         tabs.addTab(self._build_program_tab(), "Programmed run")
+        self.tbl_ch = QTableWidget(0, 5)
+        self.tbl_ch.setHorizontalHeaderLabels(["Channel", "°C", "− Block", "− Master", "Colour"])
+        self.tbl_ch.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tbl_ch.verticalHeader().setVisible(False)
+        self.tbl_ch.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_ch.itemChanged.connect(self._channel_toggled)
+        chw = QWidget()
+        cv = QVBoxLayout(chw)
+        cv.addWidget(QLabel("Tick a channel to graph and log it on this tab. Add Pico loggers "
+                            "with 'Probe loggers...' on the toolbar."))
+        cv.addWidget(self.tbl_ch)
+        tabs.addTab(chw, "Probes / channels")
         self.events = QPlainTextEdit()
         self.events.setReadOnly(True)
         self.events.setMaximumBlockCount(5000)
@@ -220,7 +293,7 @@ class DevicePanel(QWidget):
         right.addWidget(tabs)
         right.setSizes([520, 300])
         split.addWidget(right)
-        split.setSizes([320, 900])
+        split.setSizes([400, 1000])
 
     def _build_program_tab(self) -> QWidget:
         w = QWidget()
@@ -285,7 +358,9 @@ class DevicePanel(QWidget):
         self.request_sp.connect(self.worker.write_sp)
         self.request_info.connect(self.worker.refresh_info)
         self.thread.finished.connect(self.worker.deleteLater)
+        self.request_master.connect(self.worker.set_master)
         self.thread.start()
+        self.request_master.emit(self.master_address)
 
     def shutdown(self):
         self._closed = True
@@ -327,15 +402,23 @@ class DevicePanel(QWidget):
         if first and r.sp is not None:
             self.spin_sp.setValue(r.sp)
             self.log_event(f"Current setpoint {r.sp:g} °C, block {r.pv:.3f} °C")
-        st = self.monitor.update(r.t, r.pv, r.sp)
-
-        # program engine
-        if self.runner.running:
-            self._do_actions(self.runner.update(r.t, r.pv, r.sp, st, self.monitor.config.band))
-        if st.just_became_stable and not self.runner.running:
-            cfg = self.monitor.config
-            self._alert(f"{self.device_name} stable at {r.pv:.3f} °C "
-                        f"(±{cfg.band:g} °C for {cfg.window_min:g} min)")
+        extras = self._collect_extras(r)
+        src = self.cmb_src.currentData() or "block"
+        val = r.pv if src == "block" else extras.get(src)
+        if val is not None:
+            st = self.monitor.update(r.t, val, r.sp)
+            self._last_status = st
+            # program engine
+            if self.runner.running:
+                self._do_actions(self.runner.update(r.t, val, r.sp, st,
+                                                    self.monitor.config.band))
+            if st.just_became_stable and not self.runner.running:
+                cfg = self.monitor.config
+                self._alert(f"{self.device_name}: {self._src_label} stable at {val:.3f} °C "
+                            f"(±{cfg.band:g} °C for {cfg.window_min:g} min)")
+        else:
+            st = getattr(self, "_last_status", None) or self.monitor.update(r.t, r.pv, r.sp)
+        self._show_extras(r, extras)
 
         # readouts
         self.lbl_pv.setText(f"{r.pv:.3f} °C")
@@ -361,12 +444,24 @@ class DevicePanel(QWidget):
         self.ts.append(r.t)
         self.pvs.append(r.pv)
         self.sps.append(r.sp if r.sp is not None else float("nan"))
+        n = len(self.ts)
+        for name, hist in self.extra_hist.items():
+            v = extras.get(name)
+            hist.append(float("nan") if v is None else v)
+            if len(hist) < n:                       # keep aligned with ts
+                hist[:0] = [float("nan")] * (n - len(hist))
         if len(self.ts) > MAX_POINTS:
             del self.ts[:10000], self.pvs[:10000], self.sps[:10000]
+            for hist in self.extra_hist.values():
+                del hist[:10000]
+        wanted = self._shown_channels()
+        if self.logger and wanted != self._log_cols:
+            self.log_event("Channel selection changed - starting a new log file")
+            self._start_log()
         if self.logger:
             step = f"{self.runner.index + 1}" if self.runner.running else ""
             self.logger.write(r.t, r.pv, r.sp, r.working_sp, r.output, st.stable, step,
-                              self._pending_event)
+                              self._pending_event, [extras.get(c) for c in self._log_cols])
             self._pending_event = ""
         self._redraw()
 
@@ -401,6 +496,15 @@ class DevicePanel(QWidget):
         else:
             self.curve_hi.setData([], [])
             self.curve_lo.setData([], [])
+        shown = set(self._shown_channels())
+        for name, hist in self.extra_hist.items():
+            curve = self.extra_curves.get(name)
+            if curve is None:
+                continue
+            if name in shown:
+                curve.setData(t, hist[i0:], connect="finite")
+            else:
+                curve.setData([], [])
         if self.chk_follow.isChecked():
             self.plot.enableAutoRange()
 
@@ -430,6 +534,9 @@ class DevicePanel(QWidget):
         cfg = StabilityConfig(self.spin_band.value(), self.spin_win.value(),
                               self.cmb_mode.currentData())
         self.monitor.set_config(cfg)
+        self._last_status = None
+        self._src_label = self.cmb_src.currentText().split(" (")[0] if \
+            self.cmb_src.currentData() != "block" else "Block"
         self.settings.setValue("stability/band", cfg.band)
         self.settings.setValue("stability/window_min", cfg.window_min)
         self.settings.setValue("stability/mode", cfg.mode)
@@ -617,8 +724,14 @@ class DevicePanel(QWidget):
     def _start_log(self):
         if self.logger:
             self.logger.close()
+            if self.logger.rows == 0:           # nothing written yet: don't leave an empty file
+                try:
+                    os.remove(self.logger.path)
+                except OSError:
+                    pass
         try:
-            self.logger = CsvLogger(self._log_dir(), self.device_name)
+            self._log_cols = self._shown_channels()
+            self.logger = CsvLogger(self._log_dir(), self.device_name, self._log_cols)
             self.lbl_logfile.setText(self.logger.path)
             self.log_event(f"Logging to {self.logger.path}")
         except OSError as e:
@@ -634,6 +747,100 @@ class DevicePanel(QWidget):
             self.logger = None
             self.lbl_logfile.setText("")
             self.log_event("Logging stopped")
+
+    # ------------------------------------------------- master probe + probes
+    def _master_changed(self):
+        addr = self.spin_master.value() if self.chk_master.isChecked() else 0
+        self.master_address = addr
+        self.settings.setValue(f"master/{self.port}", addr)
+        self.master_box.setVisible(bool(addr))
+        self.request_master.emit(addr)
+        self.log_event(f"Master probe {'on address ' + str(addr) if addr else 'off'}")
+        self._refresh_channels()
+
+    def _available_channels(self) -> list[str]:
+        names = [MASTER] if self.master_address else []
+        if self.hub is not None:
+            names += self.hub.channel_names()
+        return names
+
+    def _shown_channels(self) -> list[str]:
+        out = []
+        for name, row in self.channel_rows.items():
+            it = self.tbl_ch.item(row, 0)
+            if it is not None and it.checkState() == Qt.Checked:
+                out.append(name)
+        return out
+
+    def _refresh_channels(self, *_):
+        names = self._available_channels()
+        prev = {n: (self.tbl_ch.item(r, 0).checkState() == Qt.Checked)
+                for n, r in self.channel_rows.items() if self.tbl_ch.item(r, 0)}
+        self.tbl_ch.blockSignals(True)
+        self.tbl_ch.setRowCount(len(names))
+        self.channel_rows = {}
+        for row, name in enumerate(names):
+            it = QTableWidgetItem(name)
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            on = prev.get(name, self.settings.value(f"show/{self.port}/{name}", True, bool))
+            it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            self.tbl_ch.setItem(row, 0, it)
+            for c in (1, 2, 3):
+                cell = QTableWidgetItem("-")
+                cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.tbl_ch.setItem(row, c, cell)
+            self.channel_rows[name] = row
+            if name not in self.extra_hist:
+                self.extra_hist[name] = [float("nan")] * len(self.ts)
+            if name not in self.extra_curves:
+                colour = EXTRA_COLOURS[len(self.extra_curves) % len(EXTRA_COLOURS)]
+                self.extra_curves[name] = self.plot.plot(
+                    [], [], name=name, pen=pg.mkPen(colour, width=1.5))
+            colour = self.extra_curves[name].opts["pen"].color().name()
+            sw = QTableWidgetItem("■■■")
+            sw.setForeground(QColor(colour))
+            self.tbl_ch.setItem(row, 4, sw)
+        self.tbl_ch.blockSignals(False)
+        # stability source choices
+        cur = self.cmb_src.currentData()
+        self.cmb_src.blockSignals(True)
+        self.cmb_src.clear()
+        self.cmb_src.addItem("Block (controller)", "block")
+        for name in names:
+            self.cmb_src.addItem(name, name)
+        i = self.cmb_src.findData(cur)
+        self.cmb_src.setCurrentIndex(max(0, i))
+        self.cmb_src.blockSignals(False)
+        if i < 0 and cur not in (None, "block"):
+            self._stability_changed()
+        self._redraw()
+
+    def _channel_toggled(self, item):
+        if item.column() != 0:
+            return
+        self.settings.setValue(f"show/{self.port}/{item.text()}", item.checkState() == Qt.Checked)
+        self._redraw()
+
+    def _collect_extras(self, r: Reading) -> dict:
+        extras = {}
+        if self.master_address:
+            extras[MASTER] = r.master
+        if self.hub is not None:
+            for name in self.hub.channel_names():
+                extras[name] = self.hub.latest(name, max_age=STALE_S)
+        return extras
+
+    def _show_extras(self, r: Reading, extras: dict):
+        m = extras.get(MASTER)
+        if self.master_address:
+            self.lbl_master.setText(f"{m:.3f} °C" if m is not None else "--.--- °C")
+            self.lbl_master_dev.setText(_f(None if m is None else m - r.pv, 3, " °C", sign=True))
+        for name, row in self.channel_rows.items():
+            v = extras.get(name)
+            self.tbl_ch.item(row, 1).setText(_f(v, 3, ""))
+            self.tbl_ch.item(row, 2).setText(_f(None if v is None else v - r.pv, 3, "", sign=True))
+            md = None if (v is None or m is None or name == MASTER) else v - m
+            self.tbl_ch.item(row, 3).setText(_f(md, 3, "", sign=True))
 
     def log_event(self, text: str, error: bool = False):
         stamp = datetime.now().strftime("%H:%M:%S")

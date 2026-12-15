@@ -95,6 +95,38 @@ class ThermalModel:
         }.get(param, lambda: None)()
 
 
+class IndicatorModel:
+    """The 'Site' indicator on address 2: a master probe that follows the block
+    with a short lag and a small offset."""
+
+    def __init__(self, block: ThermalModel, offset=0.035, tau_s=25.0, noise=0.002):
+        self.block, self.offset, self.tau, self.noise = block, offset, tau_s, noise
+        self.decimals = 3
+        self.v = block.t + offset
+        self._last = time.monotonic()
+
+    def temperature(self) -> float:
+        self.block.step()
+        now = time.monotonic()
+        dt = (now - self._last) * self.block.speed
+        self._last = now
+        k = 1.0 - pow(2.718281828, -dt / self.tau) if dt > 0 else 0.0
+        self.v += (self.block.t + self.offset - self.v) * k
+        return self.v + random.gauss(0.0, self.noise)
+
+    def get(self, param: int):
+        if param == REG_PV:
+            return self.temperature()
+        if param == REG_IDENT:
+            return 0x2132
+        if param == REG_DECIMALS:
+            return self.decimals
+        return None
+
+    def set_sp(self, value: float) -> bool:
+        return False
+
+
 SIM_PROFILES = {
     "SIM-FASTCAL": dict(protocol="modbus", baud=9600, parity="N", bytesize=8,
                         model=dict(lo=-35.0, hi=140.0, max_rate=8.0, ident=0x2132)),
@@ -105,6 +137,20 @@ SIM_PROFILES = {
 }
 
 _models: dict[str, ThermalModel] = {}
+_indicators: dict[str, IndicatorModel] = {}
+
+
+def sim_model(name: str) -> ThermalModel:
+    """The thermal model behind a simulated port (created on first use)."""
+    if name not in _models:
+        _models[name] = ThermalModel(speed=_speed, **SIM_PROFILES[name]["model"])
+    return _models[name]
+
+
+def sim_master(name: str) -> IndicatorModel:
+    if name not in _indicators:
+        _indicators[name] = IndicatorModel(sim_model(name))
+    return _indicators[name]
 _speed = 1.0
 
 
@@ -132,9 +178,9 @@ class SimulatedSerial:
         self.protocol = prof["protocol"]
         self.matched = (baudrate == prof["baud"] and parity == prof["parity"]
                         and bytesize == prof["bytesize"])
-        if name not in _models:
-            _models[name] = ThermalModel(speed=_speed, **prof["model"])
-        self.model = _models[name]
+        self.model = sim_model(name)
+        # Venus/FastCal "Site" models: indicator (master probe) on address 2
+        self.extra = {2: sim_master(name)} if prof.get("indicator", True) else {}
         self._out = bytearray()
         self.is_open = True
 
@@ -166,6 +212,13 @@ class SimulatedSerial:
 
     # Modbus slave -----------------------------------------------------------
     def _modbus(self, f: bytes) -> bytes:
+        if len(f) >= 4 and f[0] != self.address and f[0] in self.extra:
+            saved = self.address, self.model
+            self.address, self.model = f[0], self.extra[f[0]]
+            try:
+                return self._modbus(f)
+            finally:
+                self.address, self.model = saved
         if len(f) < 4 or not check_crc(f) or f[0] != self.address:
             return b""
         func = f[1]
@@ -229,6 +282,11 @@ class SimulatedSerial:
             return b""
         addr = f[1:5].decode("ascii", "replace")
         if addr != f"{self.address // 10}" * 2 + f"{self.address % 10}" * 2:
+            for a, ind in self.extra.items():
+                if addr == f"{a // 10}" * 2 + f"{a % 10}" * 2 and f.endswith(ENQ) \
+                        and f[5:7] == b"PV":
+                    body = b"PV" + f"{ind.temperature():.3f}".encode() + ETX
+                    return STX + body + bytes([bisynch_bcc(body)])
             return b""
         if f.endswith(ENQ):
             mn = f[5:7].decode()

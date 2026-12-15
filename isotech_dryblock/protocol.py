@@ -95,6 +95,7 @@ class Reading:
     sp: float | None = None
     working_sp: float | None = None
     output: float | None = None
+    master: float | None = None     # indicator / master probe on the same port
 
 
 @dataclass

@@ -15,6 +15,12 @@ on:
 permissions:
   contents: write
 
+# Runs on the same branch or tag queue up instead of overlapping, so two runs
+# can't delete and recreate the "latest" release at the same time.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest

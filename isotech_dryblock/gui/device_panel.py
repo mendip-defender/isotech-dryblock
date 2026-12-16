@@ -39,6 +39,7 @@ class DevicePanel(QWidget):
     request_info = Signal()
     request_master = Signal(int)
     title_changed = Signal(object, str)
+    sample = Signal(float, object, object)      # t, Reading, {channel: value}
 
     def __init__(self, port: str, probe: ProbeConfig, name: str, notify, settings: QSettings,
                  hub=None, master_address: int | None = None, parent=None):
@@ -64,6 +65,7 @@ class DevicePanel(QWidget):
         self.logger: CsvLogger | None = None
         self._pending_event = ""
         self._closed = False
+        self.block_test = None                  # open guided block test window, if any
         self._build_ui()
         self._start_worker()
         self._refresh_channels()
@@ -364,6 +366,8 @@ class DevicePanel(QWidget):
 
     def shutdown(self):
         self._closed = True
+        if self.block_test is not None:
+            self.block_test.close()
         self.runner.stop()
         # stop the poll timer inside the worker thread and wait for it
         QMetaObject.invokeMethod(self.worker, "stop", Qt.BlockingQueuedConnection)
@@ -419,6 +423,7 @@ class DevicePanel(QWidget):
         else:
             st = getattr(self, "_last_status", None) or self.monitor.update(r.t, r.pv, r.sp)
         self._show_extras(r, extras)
+        self.sample.emit(r.t, r, extras)
 
         # readouts
         self.lbl_pv.setText(f"{r.pv:.3f} °C")
@@ -511,6 +516,10 @@ class DevicePanel(QWidget):
     # ------------------------------------------------------------ setpoint
     def _on_set_clicked(self):
         v = self.spin_sp.value()
+        if self.block_test_running() and QMessageBox.question(
+                self, "Block test running", "A guided block test is running and will be "
+                f"disturbed. Set {v:g} °C anyway?") != QMessageBox.Yes:
+            return
         if self.runner.running:
             if QMessageBox.question(self, "Program running",
                                     "A programmed run is in progress. Stop it and set "
@@ -642,7 +651,15 @@ class DevicePanel(QWidget):
         os.makedirs(d, exist_ok=True)
         return d
 
+    def block_test_running(self) -> bool:
+        bt = self.block_test
+        return bool(bt is not None and bt.is_running())
+
     def _prog_start(self):
+        if self.block_test_running():
+            QMessageBox.warning(self, "Programmed run", "A guided block test is running on "
+                                "this unit. Finish or abort it first.")
+            return
         if self.runner.state == ProgramRunner.PAUSED:
             self._do_actions(self.runner.resume(time.time()))
             return

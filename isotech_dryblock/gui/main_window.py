@@ -18,6 +18,7 @@ from .. import __version__
 from ..detect import DEFAULT_PROBES, Found, ProbeConfig, list_ports, scan
 from ..notify import play_sound
 from ..simulator import SIM_PROFILES, set_sim_speed
+from .block_test import BlockTestWindow
 from .device_panel import DevicePanel
 from .probe_hub import LoggersDialog, ProbeHub
 
@@ -197,6 +198,11 @@ class MainWindow(QMainWindow):
         a = QAction("🌡 Probe loggers...", self)
         a.triggered.connect(self.loggers)
         tb.addAction(a)
+        a = QAction("🧪 Block test (cg-13)...", self)
+        a.setToolTip("Guided EURAMET cg-13 characterisation of the block in the current tab: "
+                     "axial, well-to-well, loading and stability")
+        a.triggered.connect(self.block_test)
+        tb.addAction(a)
         a = QAction("Test alert", self)
         a.triggered.connect(lambda: self.notify("Test", "This is how a stability alert looks.",
                                                 True, True))
@@ -304,6 +310,22 @@ class MainWindow(QMainWindow):
     def loggers(self):
         used = lambda: self.open_ports() | {getattr(s, "port", "") for s in self.hub.sources()}
         LoggersDialog(self, self.hub, self.chk_sim.isChecked(), used).exec()
+
+    def block_test(self):
+        panel = self.tabs.currentWidget()
+        if not isinstance(panel, DevicePanel):
+            QMessageBox.information(self, APP, "Connect a dry block first (Scan for dry "
+                                               "blocks), then open the block test from its tab.")
+            return
+        if panel.block_test is None:
+            panel.block_test = BlockTestWindow(panel)
+            panel.block_test.setWindowIcon(self.windowIcon())
+            self.hub.channels_changed.connect(panel.block_test.refresh_channels)
+        elif not panel.block_test.is_running() and panel.block_test.stack.currentIndex() == 0:
+            panel.block_test.refresh_channels()
+        panel.block_test.show()
+        panel.block_test.raise_()
+        panel.block_test.activateWindow()
 
     def _hub_msg(self, text: str, error: bool = True):
         self.statusBar().showMessage(text, 30000)

@@ -33,6 +33,7 @@ GitHub's Windows build server builds both on every push: it runs the tests, buil
 
 * Every push to `main` updates the **Latest build** pre-release.
 * A version tag (e.g. `v0.2.0`, which must match `__version__` in `isotech_dryblock/__init__.py`) publishes a numbered release, *IsoTech Dry Block Controller 0.2.0*.
+* No git needed for that: on GitHub open **Actions → Build Windows installer and exe → Run workflow**, keep the branch on `main`, tick **Publish a numbered release** and click **Run workflow**. It builds, tests and publishes `v<__version__>`.
 * Pull requests build the same files; they are attached to the workflow run as an artifact.
 
 To build them yourself: **`build_exe.bat`** makes `dist\IsoTechDryblock.exe`, and **`build_installer.bat`** makes `dist\IsoTechDryblock-Setup-<version>.exe` (it needs [Inno Setup 6](https://jrsoftware.org/isdl.php) installed as well as Python).

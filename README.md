@@ -10,17 +10,40 @@ A Windows desktop app for IsoTech (Isothermal Technology) **FastCal** and **Venu
 * run programs such as 0 °C for 20 min, then 50 °C for 20 min, and so on. Each step's dwell can start when the block is stable, when it is in band, or straight away,
 * log everything to CSV,
 * run several dry blocks at once (one tab each),
+* run a **guided EURAMET cg-13 block test** (axial, well-to-well, loading and stability) with Pico probes, and save the results to Excel ready for the uncertainty budget,
 * run a **simulator**, so you can try it all with no hardware connected.
 
 ---
 
 ## 1. Install and run (Windows)
 
+### Installer (recommended)
+
+Download **`IsoTechDryblock-Setup-<version>.exe`** from this repo's **Releases** page and run it. It installs for your Windows user without needing admin rights (the first page also offers *install for all users*). You get Start menu shortcuts for the app, for the **simulator**, and for this read-me, an optional desktop icon, and an entry in *Settings → Apps* to uninstall it. Running a newer installer upgrades the old version in place; your settings, logs and programs are kept.
+
+Windows SmartScreen may warn the first time because the installer isn't code-signed. If it does, click *More info → Run anyway*.
+
+### Portable exe
+
+The same Releases page has **`IsoTechDryblock.exe`**, a single file that runs without installing anything. It starts a little slower than the installed version because it unpacks itself each time.
+
+### Where the builds come from
+
+GitHub's Windows build server builds both on every push: it runs the tests, builds the portable exe and the installer, then installs the app, checks it launches, and uninstalls it again.
+
+* Every push to `main` updates the **Latest build** pre-release.
+* A version tag (e.g. `v0.2.0`, which must match `__version__` in `isotech_dryblock/__init__.py`) publishes a numbered release, *IsoTech Dry Block Controller 0.2.0*.
+* Pull requests build the same files; they are attached to the workflow run as an artifact.
+
+To build them yourself: **`build_exe.bat`** makes `dist\IsoTechDryblock.exe`, and **`build_installer.bat`** makes `dist\IsoTechDryblock-Setup-<version>.exe` (it needs [Inno Setup 6](https://jrsoftware.org/isdl.php) installed as well as Python).
+
+### From source (Python)
+
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/windows/>. Tick **"Add python.exe to PATH"** during install.
 2. Copy this whole folder somewhere on the PC, e.g. `C:\IsoTechDryblock`.
-3. Double-click **`run.bat`**. The first run takes a minute or two because it creates a private Python environment and installs PySide6, pyqtgraph and pyserial. Later runs start straight away.
+3. Double-click **`run.bat`**. The first run takes a minute or two because it creates a private Python environment and installs PySide6, pyqtgraph, pyserial and openpyxl. Later runs start straight away.
 
-To try it without hardware, double-click **`run_simulator.bat`**. It opens a simulated FastCal and a simulated Venus. Use **Sim speed** on the toolbar to make the simulated block heat faster. Stability times and dwell times still run on the real clock, so set short ones (e.g. 0.5 min) for a quick test.
+To try it without hardware, double-click **`run_simulator.bat`** (or use the *simulator* Start menu shortcut if you installed it). It opens a simulated FastCal and a simulated Venus. Use **Sim speed** on the toolbar to make the simulated block heat faster. Stability times and dwell times still run on the real clock, so set short ones (e.g. 0.5 min) for a quick test.
 
 From a command prompt:
 
@@ -29,12 +52,6 @@ From a command prompt:
 .venv\Scripts\python -m isotech_dryblock --sim      REM simulators appear in Scan
 .venv\Scripts\python -m isotech_dryblock --connect COM4   REM skip the scan
 ```
-
-### Stand-alone .exe (no Python needed)
-
-Every push to `main` makes GitHub's Windows build server run the tests, build a single-file **`IsoTechDryblock.exe`**, and check that it launches. The exe is then published under this repo's **Releases → Latest build**. Download it and double-click it; nothing needs installing. Windows SmartScreen may warn the first time because the exe isn't code-signed. If it does, click *More info → Run anyway*.
-
-To build it yourself instead, double-click **`build_exe.bat`**. It needs Python on that PC while building, and it produces `dist\IsoTechDryblock.exe`.
 
 ---
 
@@ -82,6 +99,38 @@ Loggers are shared by all tabs. Each tab's **Probes / channels** tab lists every
   Some USB-RS232 adapters can't supply enough power on RTS/DTR. If the PT-104 isn't found, try an FTDI-based adapter.
 * **TC-08.** This uses Pico's documented driver functions, but it hasn't been run against a real unit.
 
+## 3b. Guided block test (EURAMET cg-13)
+
+Click **🧪 Block test (cg-13)...** on the toolbar to characterise the block in the current tab. It works through the measurements that EURAMET cg-13 asks for, and the uncertainty budget needs:
+
+| Measurement | How the test does it | Result |
+|---|---|---|
+| **Stability** (cg-13 3.5) | Logs the reference for 30 min (adjustable) | Half the max − min range |
+| **Axial homogeneity** (cg-13 3.2) | Test probe at the bottom of the measuring well, lifted 20 mm, 40 mm, then back to the bottom | Largest change from the bottom reading |
+| **Immersion / stem conduction** (cg-13 4.3) | Taken from the 20 mm lift | Change at 20 mm |
+| **Well-to-well** (cg-13 3.3) | Test probe moved through every other well, then back | Largest − smallest |
+| **Loading effect** (cg-13 3.4) | Other wells empty, then all filled with probes | The change |
+
+Every reading is the test probe **minus the reference**, averaged over 60 s, so slow drift of the block cancels out.
+
+**Setting up**
+
+* **Insert:** the Venus 6-hole insert (2 × 4.5, 2 × 6.4, 8.0 and 9.5 mm, all 157 mm deep) and the FastCal standard insert (2 × 4.5, 6.5 and 8.0 mm, 140 mm deep) are built in. You can edit the table if an insert differs.
+* **Reference reading:** the master probe (channel 2 of a Site model), the block's own controller reading, or any Pico channel. Say which well the reference probe is in, and that well is left out of the well-to-well tour.
+* **Test probe:** a channel on the Pico PT-104 (best: a PT100 with a short sensing element) or the TC-08 (type K works, but it is noisier, so widen *Probe settled* to about ±0.05 °C).
+* **Points:** *Usual points* fills in your general temperatures that fit the block (Venus −20, −10, 0, 50, 100 °C; FastCal 50 to 500 °C). By default axial and well-to-well run at the lowest and highest points, loading at the highest, and stability at all of them. Tick or untick as you like.
+
+**Running it.** The app sets each temperature, waits until the reference has settled, then shows what to do next in a yellow box (and sends a notification with a sound), e.g. *"lift the test probe 20 mm off the bottom of well A"*. Do it, click **Done, continue**, and it waits for the probe to settle, then measures. **Skip wait** moves on without waiting for settling. Don't use the programmed run or change the setpoint by hand while a test runs.
+
+**Results** are saved automatically to `Documents\IsoTech Dryblock\block tests\<name>_block_test_<date>.xlsx`:
+
+* **For budget workbook:** the five block rows of the *Inputs* sheet of `Dry_block_uncertainty_budgets.xlsx` (stem conduction, well-to-well, axial, loading, stability), with the same labels and in the same order, one column per temperature. Copy them into the Venus (Block 1) or Fast-Cal (Block 2) rows under the matching points. Where a budget point wasn't measured, use the nearest higher point or the largest value.
+* **Summary:** the setup, plus every result per point, including probe − reference in each well.
+* **Measurements:** each averaged reading (mean, SD, min, max).
+* **Raw data:** every reading, once a second, labelled with the step.
+
+Try it with the simulator first: include simulators, connect the simulated Venus, add a *Simulated PT-104* under Probe loggers, and set short times (0.5 min). The simulated block has no real gradients, so the results will be near zero.
+
 ## 4. Protocol details: what is confirmed and what you need to check
 
 I could not get IsoTech's comms technical note; the manuals say it is in their online document library. So parts of the protocol come from the standard Eurotherm documentation. The controller inside these blocks is a Eurotherm, and the Venus manual credits Eurotherm for the controller section.
@@ -126,11 +175,15 @@ isotech_dryblock/
   detect.py        COM port scan / probe
   simulator.py     fake serial port with a thermal model (answers real Modbus/Bisynch frames)
   stability.py     stability detection
+  characterise.py  guided EURAMET cg-13 block test (pure logic, unit tested) + Excel export
   program.py       programmed-run engine (pure logic, unit tested)
   datalog.py       CSV logging
   notify.py        sound
   probes.py        Pico TC-08 (USB, via usbtc08.dll) and RS232 PT-104 drivers + simulators
-  gui/             PySide6 + pyqtgraph user interface (probe_hub.py = shared Pico loggers)
+  gui/             PySide6 + pyqtgraph user interface (probe_hub.py = shared Pico loggers,
+                   block_test.py = guided block test window)
 tests/             pytest tests (run: python -m pytest tests)
 examples/          example program
+installer/         Inno Setup script for the Windows installer
+assets/            app icon (tools/make_icon.py draws it)
 ```

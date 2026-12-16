@@ -1,4 +1,6 @@
-# PyInstaller spec: one-file windowed exe.  Build with:  pyinstaller IsoTechDryblock.spec
+# PyInstaller spec: one-file windowed exe (the portable download).
+#   pyinstaller IsoTechDryblock.spec
+# The installer is built from IsoTechDryblock-installer.spec instead.
 a = Analysis(
     ["launcher.py"],
     pathex=["."],
@@ -9,6 +11,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
     name="IsoTechDryblock",
+    icon="assets/IsoTechDryblock.ico",
     console=False,
     upx=False,
 )

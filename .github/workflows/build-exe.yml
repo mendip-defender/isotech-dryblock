@@ -1,9 +1,10 @@
-name: Build Windows exe
+name: Build Windows installer and exe
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -23,19 +24,67 @@ jobs:
           pip install -r requirements.txt pyinstaller pytest
       - name: Run tests
         run: python -m pytest -q tests
-      - name: Build exe
+
+      - name: Work out the version
+        id: ver
+        shell: bash
+        run: |
+          v=$(python -c "import isotech_dryblock as m; print(m.__version__)")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [[ "$tag" != "$v" ]]; then
+              echo "::error::Tag v$tag doesn't match __version__ $v in isotech_dryblock/__init__.py"
+              exit 1
+            fi
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build portable exe (one file)
         run: python -m PyInstaller --noconfirm IsoTechDryblock.spec
-      - name: Smoke test the exe
+      - name: Build app folder for the installer
+        run: python -m PyInstaller --noconfirm --distpath dist/app IsoTechDryblock-installer.spec
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\IsoTechDryblock.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Smoke test the portable exe
         shell: pwsh
         run: |
           $p = Start-Process dist\IsoTechDryblock.exe -ArgumentList "--sim","--connect","SIM-VENUS" -PassThru
           Start-Sleep -Seconds 20
           if ($p.HasExited) { throw "exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
+      - name: Smoke test the installer (install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist\IsoTechDryblock-Setup-${{ steps.ver.outputs.version }}.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "IsoTechDryblock"
+          $i = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=`"$dir`"" -Wait -PassThru
+          if ($i.ExitCode -ne 0) { throw "installer exit code $($i.ExitCode)" }
+          $exe = Join-Path $dir "IsoTechDryblock.exe"
+          if (-not (Test-Path $exe)) { throw "installed exe missing" }
+          $p = Start-Process $exe -ArgumentList "--sim","--connect","SIM-VENUS" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "installed app exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Start-Sleep -Seconds 2
+          $u = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstaller exit code $($u.ExitCode)" }
+
       - uses: actions/upload-artifact@v4
         with:
-          name: IsoTechDryblock-exe
-          path: dist/IsoTechDryblock.exe
+          name: IsoTechDryblock-${{ steps.ver.outputs.version }}
+          path: |
+            dist/IsoTechDryblock.exe
+            dist/IsoTechDryblock-Setup-*.exe
+
       - name: Publish to the "latest" release
         if: github.ref == 'refs/heads/main'
         shell: bash
@@ -43,5 +92,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/IsoTechDryblock.exe --title "Latest build" \
-            --notes "Built from ${GITHUB_SHA::7}. Download IsoTechDryblock.exe and run it - no install needed."
+          gh release create latest dist/IsoTechDryblock-Setup-*.exe dist/IsoTechDryblock.exe \
+            --title "Latest build" --prerelease \
+            --notes "Built from ${GITHUB_SHA::7} (version ${{ steps.ver.outputs.version }}). IsoTechDryblock-Setup-*.exe installs the app with Start menu shortcuts and an uninstaller. IsoTechDryblock.exe is the portable version: no install needed."
+      - name: Publish the versioned release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/IsoTechDryblock-Setup-*.exe dist/IsoTechDryblock.exe \
+            --title "IsoTech Dry Block Controller ${{ steps.ver.outputs.version }}" --generate-notes

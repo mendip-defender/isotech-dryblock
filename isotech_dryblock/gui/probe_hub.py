@@ -7,7 +7,8 @@ import time
 from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout,
-                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout)
 
 from ..detect import list_ports
@@ -116,67 +117,84 @@ class AddLoggerDialog(QDialog):
         v.addLayout(f)
 
         self.stack = QStackedWidget()
+        tc_choices = [("Off", "")] + [(f"Type {t}", t) for t in TC_TYPES]
+        pt_choices = [("Off", "")] + [(label, key) for key, (_, _, label) in PT104_MODES.items()]
+
         # TC-08 page
-        p = QGroupBox("Thermocouple type per channel")
-        g = QGridLayout(p)
-        self.tc = []
-        for ch in range(1, 9):
-            c = QComboBox()
-            c.addItem("Off", "")
-            for t in TC_TYPES:
-                c.addItem(f"Type {t}", t)
-            c.setCurrentIndex(1 if ch <= 4 else 0)
-            g.addWidget(QLabel(f"Ch {ch}"), (ch - 1) // 2, ((ch - 1) % 2) * 2)
-            g.addWidget(c, (ch - 1) // 2, ((ch - 1) % 2) * 2 + 1)
-            self.tc.append(c)
-        g.addWidget(QLabel("Needs Pico's driver: install PicoSDK (64-bit) or PicoLog 6. "
-                           "Close PicoLog before adding the logger here."), 4, 0, 1, 4)
+        p = QGroupBox("Thermocouple type and name per channel")
+        pv = QVBoxLayout(p)
+        self.tc, self.tc_names = self._channel_grid(pv, 8, tc_choices, on=4)
+        pv.addWidget(QLabel("Needs Pico's driver: install PicoSDK (64-bit) or PicoLog 6. "
+                            "Close PicoLog before adding the logger here."))
         self.stack.addWidget(p)
         # PT-104 page
         p = QGroupBox("PT-104 (RS232)")
-        g = QFormLayout(p)
+        pv = QVBoxLayout(p)
+        g = QFormLayout()
         self.port = QComboBox()
         self.port.setEditable(True)
         for dev, desc in list_ports(False):
             if dev not in used_ports:
                 self.port.addItem(f"{dev}", dev)
         g.addRow("COM port", self.port)
-        self.pt = []
-        for ch in range(1, 5):
-            c = QComboBox()
-            c.addItem("Off", "")
-            for key, (_, _, label) in PT104_MODES.items():
-                c.addItem(label, key)
-            c.setCurrentIndex(1 if ch == 1 else 0)
-            g.addRow(f"Ch {ch}", c)
-            self.pt.append(c)
-        g.addRow(QLabel("The old PT-104 is powered from the serial port, so use a USB "
-                        "adapter that drives RTS/DTR to full RS232 levels (e.g. FTDI)."))
+        pv.addLayout(g)
+        self.pt, self.pt_names = self._channel_grid(pv, 4, pt_choices, on=1)
+        lab = QLabel("The old PT-104 is powered from the serial port, so use a USB "
+                     "adapter that drives RTS/DTR to full RS232 levels (e.g. FTDI).")
+        lab.setWordWrap(True)
+        pv.addWidget(lab)
         self.stack.addWidget(p)
-        self.stack.addWidget(QLabel("A simulated TC-08 with 4 type K channels that follows "
-                                    "the simulated Venus."))
-        self.pt_sim = []
+        # simulated TC-08
+        p = QGroupBox("Simulated TC-08: 4 type K channels that follow the simulated Venus")
+        pv = QVBoxLayout(p)
+        _, self.simtc_names = self._channel_grid(pv, 4, None)
+        self.stack.addWidget(p)
+        # simulated PT-104
         p = QGroupBox("Simulated PT-104: follows the simulated Venus master probe, using the "
                       "real PT-104 protocol code against a fake serial port")
-        g = QFormLayout(p)
-        for ch in range(1, 5):
-            c = QComboBox()
-            c.addItem("Off", "")
-            for key, (_, _, label) in PT104_MODES.items():
-                c.addItem(label, key)
-            c.setCurrentIndex(1 if ch <= 2 else 0)
-            g.addRow(f"Ch {ch}", c)
-            self.pt_sim.append(c)
+        pv = QVBoxLayout(p)
+        self.pt_sim, self.pt_sim_names = self._channel_grid(pv, 4, pt_choices, on=2)
         self.stack.addWidget(p)
+        for i in range(self.stack.count()):
+            self.stack.widget(i).layout().addStretch(1)
         v.addWidget(self.stack)
+        hint = QLabel("Name: optional, e.g. 'DUT 1' or the probe's serial number. It is shown "
+                      "everywhere instead of the channel number, and used in the log columns.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#555")
+        v.addWidget(hint)
         self.kind.currentIndexChanged.connect(
             lambda: self.stack.setCurrentIndex(self._page(self.kind.currentData())))
-        if source is not None:
-            self._load(source)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        if source is not None:
+            self._load(source)
+
+    @staticmethod
+    def _channel_grid(layout, n, choices, on=0):
+        """Rows of: 'Ch n', [type combo], name box. Returns (combos, name boxes)."""
+        g = QGridLayout()
+        combos, names = [], []
+        g.addWidget(QLabel("<b>Type</b>" if choices else ""), 0, 1)
+        g.addWidget(QLabel("<b>Name</b> (optional)"), 0, 2)
+        for ch in range(1, n + 1):
+            g.addWidget(QLabel(f"Ch {ch}"), ch, 0)
+            if choices:
+                c = QComboBox()
+                for label, data in choices:
+                    c.addItem(label, data)
+                c.setCurrentIndex(1 if ch <= on else 0)
+                g.addWidget(c, ch, 1)
+                combos.append(c)
+            e = QLineEdit()
+            e.setPlaceholderText("e.g. DUT 1")
+            g.addWidget(e, ch, 2)
+            names.append(e)
+        g.setColumnStretch(2, 1)
+        layout.addLayout(g)
+        return combos, names
 
     @staticmethod
     def _page(kind) -> int:
@@ -186,6 +204,10 @@ class AddLoggerDialog(QDialog):
     def _pick(combo, data):
         i = combo.findData(data)
         combo.setCurrentIndex(max(0, i))
+
+    def _name_boxes(self, kind):
+        return {"tc08": self.tc_names, "pt104": self.pt_names, "sim_tc08": self.simtc_names,
+                "sim_pt104": self.pt_sim_names}[kind]
 
     def _load(self, src):
         """Show the settings of an existing logger; its type can't be changed."""
@@ -205,6 +227,18 @@ class AddLoggerDialog(QDialog):
                 if self.port.findData(src.port) < 0:
                     self.port.insertItem(0, src.port, src.port)
                 self._pick(self.port, src.port)
+        for ch, e in enumerate(self._name_boxes(kind), 1):
+            e.setText(src.names.get(ch, ""))
+
+    def _names(self, kind, on: set[int] | None = None) -> dict[int, str]:
+        out = {}
+        for ch, e in enumerate(self._name_boxes(kind), 1):
+            t = e.text().strip()
+            if t and (on is None or ch in on):
+                out[ch] = t
+        if len(set(out.values())) != len(out):
+            raise ValueError("Two channels have the same name. Give each its own name.")
+        return out
 
     def make_source(self):
         kind = self.kind.currentData()
@@ -213,19 +247,26 @@ class AddLoggerDialog(QDialog):
             types = {i + 1: c.currentData() for i, c in enumerate(self.tc) if c.currentData()}
             if not types:
                 raise ValueError("Turn on at least one channel")
-            return PicoTC08(types, sixty)
-        if kind == "pt104":
+            src = PicoTC08(types, sixty)
+            src.names = self._names(kind, set(types))
+        elif kind == "pt104":
             modes = {i + 1: c.currentData() for i, c in enumerate(self.pt) if c.currentData()}
             port = self.port.currentText().strip()
             if not modes or not port:
                 raise ValueError("Pick a COM port and turn on at least one channel")
-            return PicoPT104Serial(port, modes, sixty)
-        if kind == "sim_tc08":
-            return SimulatedTC08()
-        modes = {i + 1: c.currentData() for i, c in enumerate(self.pt_sim) if c.currentData()}
-        if not modes:
-            raise ValueError("Turn on at least one channel")
-        return simulated_pt104(modes=modes)
+            src = PicoPT104Serial(port, modes, sixty)
+            src.names = self._names(kind, set(modes))
+        elif kind == "sim_tc08":
+            src = SimulatedTC08()
+            src.names = self._names(kind)
+        else:
+            modes = {i + 1: c.currentData() for i, c in enumerate(self.pt_sim)
+                     if c.currentData()}
+            if not modes:
+                raise ValueError("Turn on at least one channel")
+            src = simulated_pt104(modes=modes)
+            src.names = self._names(kind, set(modes))
+        return src
 
 
 class LoggersDialog(QDialog):
@@ -277,11 +318,24 @@ class LoggersDialog(QDialog):
             return
         try:
             src = dlg.make_source()
+            self._check_names(src, None)
         except ValueError as e:
             QMessageBox.warning(self, "Add probe logger", str(e))
             return
         self.hub.add(src)
         self._fill()
+
+    def _check_names(self, src, replacing):
+        """Channel names must be unique across all loggers and the master probe."""
+        taken = {"Master probe", "block"}
+        for other in self.hub.sources():
+            if other is not replacing:
+                taken |= set(self.hub._names.get(other) or [])
+                taken |= {n for n in getattr(other, "names", {}).values()}
+        clash = [n for n in src.names.values() if n in taken]
+        if clash:
+            raise ValueError(f"'{clash[0]}' is already used by another channel. "
+                             "Give it a different name.")
 
     def _edit(self):
         i = self.list.currentRow()
@@ -296,6 +350,7 @@ class LoggersDialog(QDialog):
             return
         try:
             new = dlg.make_source()
+            self._check_names(new, old)
         except ValueError as e:
             QMessageBox.warning(self, "Edit probe logger", str(e))
             return

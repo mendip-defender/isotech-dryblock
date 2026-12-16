@@ -10,6 +10,7 @@ A Windows desktop app for IsoTech (Isothermal Technology) **FastCal** and **Venu
 * run programs such as 0 °C for 20 min, then 50 °C for 20 min, and so on. Each step's dwell can start when the block is stable, when it is in band, or straight away,
 * log everything to CSV,
 * run several dry blocks at once (one tab each),
+* build a **calibration worksheet** (Set Point, Applied, Measured, Deviation) as you go, with your own names for each probe,
 * run a **guided EURAMET cg-13 block test** (axial, well-to-well, loading and stability) with Pico probes, and save the results to Excel ready for the uncertainty budget,
 * run a **simulator**, so you can try it all with no hardware connected.
 
@@ -88,6 +89,10 @@ From a command prompt:
 * **Pico TC-08 (USB):** pick the thermocouple type per channel (Type K is the default for channels 1 to 4). It needs Pico's driver on the PC. Install **PicoSDK (64-bit)** or **PicoLog 6** from picotech.com/downloads. Close PicoLog first, because only one program can open the TC-08 at a time.
 * **Pico PT-104, original RS232 model:** pick the COM port and set each channel to PT100, PT1000, 0–500 Ω or 0–10 kΩ. No driver is needed; the app talks to it directly.
 
+To change a logger after adding it (channel types, COM port, mains frequency), select it in **Probe loggers...** and click **Edit...**, or double-click it. The logger is closed and reopened with the new settings.
+
+**Channel names.** In the add / edit dialog each channel has an optional **Name**, e.g. `DUT 1` or the probe's serial number. The name is used everywhere instead of `PT-104 COM7 ch1 (PT100)`: on the graph, in the channel list, the worksheet and the CSV column headings.
+
 Loggers are shared by all tabs. Each tab's **Probes / channels** tab lists every channel with its reading, **− Block** and **− Master**. Tick a channel to graph and log it on that tab. Each ticked channel adds `<channel>_degC` and `<channel>_minus_block_degC` columns to the CSV, and changing the ticks starts a new CSV file. Any channel can also be picked under **Based on** for the stability alert.
 
 ### Not confirmed: please check these
@@ -131,6 +136,17 @@ Every reading is the test probe **minus the reference**, averaged over 60 s, so 
 * **Raw data:** every reading, once a second, labelled with the step.
 
 Try it with the simulator first: include simulators, connect the simulated Venus, add a *Simulated PT-104* under Probe loggers, and set short times (0.5 min). The simulated block has no real gradients, so the results will be near zero.
+
+## 3c. Calibration worksheet
+
+Each block's tab has a **Calibration worksheet** tab laid out like the certificate worksheet: one row per set point with **Set Points**, **Applied**, **Measured** and **Deviation** (Deviation = Measured − Applied).
+
+* Pick **Applied** (normally the master probe) and **Measured** (the unit under test, e.g. `DUT 1`).
+* **📌 Capture point** averages every reading over the last 60 s (adjustable) and adds a row. With *Capture at the end of each programmed dwell* ticked, a programmed run captures each step automatically. The Events tab warns if the block wasn't stable when a point was captured.
+* Every channel is captured at once, so switch **Measured** to see the same points for each DUT.
+* For a dial or digital thermometer read by eye, click **Add hand-read thermometer...**, capture each point as usual, and type its reading into the yellow Measured cell.
+* **Decimals** sets how many places are shown (e.g. 2 as on the certificate, or 0/1 for a dial).
+* **Copy** puts the table on the clipboard. The worksheet saves itself after every change to `Documents\IsoTech Dryblock\worksheets\<name>_worksheet_<date>.xlsx`, with one sheet per DUT in the certificate layout plus an *All readings* sheet with every average and its SD.
 
 ## 4. Protocol details: what is confirmed and what you need to check
 
@@ -177,6 +193,7 @@ isotech_dryblock/
   simulator.py     fake serial port with a thermal model (answers real Modbus/Bisynch frames)
   stability.py     stability detection
   characterise.py  guided EURAMET cg-13 block test (pure logic, unit tested) + Excel export
+  worksheet.py     calibration worksheet: capture, Set Point/Applied/Measured/Deviation, export
   program.py       programmed-run engine (pure logic, unit tested)
   datalog.py       CSV logging
   notify.py        sound

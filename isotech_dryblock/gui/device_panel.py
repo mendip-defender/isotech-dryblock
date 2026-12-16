@@ -23,6 +23,7 @@ from ..program import START_LABELS, START_MODES, Program, ProgramRunner, Step
 from ..protocol import InstrumentInfo, Reading
 from ..stability import StabilityConfig, StabilityMonitor
 from .worker import DeviceWorker
+from .worksheet_tab import WorksheetTab
 
 MASTER = "Master probe"
 EXTRA_COLOURS = ["#d9480f", "#2b8a3e", "#862e9c", "#c2255c", "#0b7285", "#e67700",
@@ -288,6 +289,8 @@ class DevicePanel(QWidget):
                             "with 'Probe loggers...' on the toolbar."))
         cv.addWidget(self.tbl_ch)
         tabs.addTab(chw, "Probes / channels")
+        self.worksheet = WorksheetTab(self)
+        tabs.addTab(self.worksheet, "Calibration worksheet")
         self.events = QPlainTextEdit()
         self.events.setReadOnly(True)
         self.events.setMaximumBlockCount(5000)
@@ -693,6 +696,8 @@ class DevicePanel(QWidget):
                 self.log_event(a.text)
                 self._pending_event = (self._pending_event + "; " if self._pending_event
                                        else "") + a.text
+                if a.text.endswith("dwell complete"):
+                    self.worksheet.on_dwell_complete()
         self._update_prog_buttons()
         self.lbl_prog.setText(self.runner.describe(time.time()))
         self._highlight_step()
@@ -830,6 +835,8 @@ class DevicePanel(QWidget):
         self.cmb_src.blockSignals(False)
         if i < 0 and cur not in (None, "block"):
             self._stability_changed()
+        if getattr(self, "worksheet", None) is not None:
+            self.worksheet.refresh_channels()
         self._redraw()
 
     def _channel_toggled(self, item):

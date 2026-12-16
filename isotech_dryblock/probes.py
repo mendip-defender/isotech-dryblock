@@ -60,6 +60,12 @@ class ProbeSource:
 
     def __init__(self):
         self.label = self.kind
+        self.names: dict[int, str] = {}     # user's own channel names, e.g. {1: "DUT 1"}
+
+    def custom(self, ch: int, default: str) -> str:
+        """Channel ``ch``'s name: the user's own if they gave one, else ``default``."""
+        n = (self.names.get(ch) or "").strip()
+        return n or default
 
     def open(self) -> None: ...
 
@@ -145,8 +151,11 @@ class PicoTC08(ProbeSource):
         # a conversion takes ~100 ms per enabled channel
         self.interval_s = max(1.0, 0.12 * (len(self.types) + 1))
 
+    def _name(self, ch: int) -> str:
+        return self.custom(ch, f"{self.label} ch{ch} ({self.types[ch]})")
+
     def channels(self):
-        return [f"{self.label} ch{ch} ({self.types[ch]})" for ch in sorted(self.types)]
+        return [self._name(ch) for ch in sorted(self.types)]
 
     def read(self):
         import ctypes
@@ -158,7 +167,7 @@ class PicoTC08(ProbeSource):
         out = {}
         for ch in sorted(self.types):
             bad = overflow.value & (1 << ch) or math.isnan(temps[ch])
-            out[f"{self.label} ch{ch} ({self.types[ch]})"] = None if bad else float(temps[ch])
+            out[self._name(ch)] = None if bad else float(temps[ch])
         return out
 
     def close(self):
@@ -235,7 +244,7 @@ class PicoPT104Serial(ProbeSource):
         return f"{self.label} (firmware {self.version[-1:].hex()}, reference cal {cal})"
 
     def _name(self, ch: int) -> str:
-        return f"{self.label} ch{ch} ({PT104_MODES[self.modes[ch]][2]})"
+        return self.custom(ch, f"{self.label} ch{ch} ({PT104_MODES[self.modes[ch]][2]})")
 
     def channels(self):
         return [self._name(ch) for ch in sorted(self.modes)]
@@ -323,7 +332,7 @@ class SimulatedTC08(ProbeSource):
         self.label = "TC-08 SIM"
 
     def channels(self):
-        return [f"{self.label} ch{i + 1} (K)" for i in range(self.n)]
+        return [self.custom(i + 1, f"{self.label} ch{i + 1} (K)") for i in range(self.n)]
 
     def read(self):
         from .simulator import sim_model

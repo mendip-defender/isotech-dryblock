@@ -88,6 +88,8 @@ From a command prompt:
 * **Pico TC-08 (USB):** pick the thermocouple type per channel (Type K is the default for channels 1 to 4). It needs Pico's driver on the PC. Install **PicoSDK (64-bit)** or **PicoLog 6** from picotech.com/downloads. Close PicoLog first, because only one program can open the TC-08 at a time.
 * **Pico PT-104, original RS232 model:** pick the COM port and set each channel to PT100, PT1000, 0–500 Ω or 0–10 kΩ. No driver is needed; the app talks to it directly.
 
+To change a logger after adding it (channel types, COM port, mains frequency), select it in **Probe loggers...** and click **Edit...**, or double-click it. The logger is closed and reopened with the new settings.
+
 Loggers are shared by all tabs. Each tab's **Probes / channels** tab lists every channel with its reading, **− Block** and **− Master**. Tick a channel to graph and log it on that tab. Each ticked channel adds `<channel>_degC` and `<channel>_minus_block_degC` columns to the CSV, and changing the ticks starts a new CSV file. Any channel can also be picked under **Based on** for the stability alert.
 
 ### Not confirmed: please check these

@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
+                               QFormLayout,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout)
 
@@ -59,6 +60,12 @@ class ProbeHub(QObject):
                 self.channels_changed.emit()
                 return
 
+    def replace(self, old, new):
+        """Swap a logger for a re-configured one (closes the old one first, so a
+        COM port can be reused)."""
+        self.remove(old)
+        self.add(new)
+
     def shutdown(self):
         for src, _, _ in list(self.entries):
             self.remove(src)
@@ -77,16 +84,28 @@ class ProbeHub(QObject):
 
 
 # ---------------------------------------------------------------------------
+def source_kind(src) -> str:
+    if isinstance(src, SimulatedTC08):
+        return "sim_tc08"
+    if isinstance(src, PicoTC08):
+        return "tc08"
+    if isinstance(src, PicoPT104Serial):
+        return "sim_pt104" if src.port == "SIM" else "pt104"
+    return ""
+
+
 class AddLoggerDialog(QDialog):
-    def __init__(self, parent, include_sim: bool, used_ports: set[str]):
+    """Add a logger, or (with ``source``) change the settings of one already added."""
+
+    def __init__(self, parent, include_sim: bool, used_ports: set[str], source=None):
         super().__init__(parent)
-        self.setWindowTitle("Add probe logger")
+        self.setWindowTitle("Edit probe logger" if source is not None else "Add probe logger")
         v = QVBoxLayout(self)
         f = QFormLayout()
         self.kind = QComboBox()
         self.kind.addItem("Pico TC-08 (USB thermocouple)", "tc08")
         self.kind.addItem("Pico PT-104 (original RS232 model)", "pt104")
-        if include_sim:
+        if include_sim or (source is not None and source_kind(source).startswith("sim")):
             self.kind.addItem("Simulated TC-08", "sim_tc08")
             self.kind.addItem("Simulated PT-104", "sim_pt104")
         f.addRow("Logger", self.kind)
@@ -136,15 +155,56 @@ class AddLoggerDialog(QDialog):
         self.stack.addWidget(p)
         self.stack.addWidget(QLabel("A simulated TC-08 with 4 type K channels that follows "
                                     "the simulated Venus."))
-        self.stack.addWidget(QLabel("A simulated PT-104 (2 x PT100) that follows the "
-                                    "simulated Venus master probe. It runs the real PT-104 "
-                                    "protocol code against a fake serial port."))
+        self.pt_sim = []
+        p = QGroupBox("Simulated PT-104: follows the simulated Venus master probe, using the "
+                      "real PT-104 protocol code against a fake serial port")
+        g = QFormLayout(p)
+        for ch in range(1, 5):
+            c = QComboBox()
+            c.addItem("Off", "")
+            for key, (_, _, label) in PT104_MODES.items():
+                c.addItem(label, key)
+            c.setCurrentIndex(1 if ch <= 2 else 0)
+            g.addRow(f"Ch {ch}", c)
+            self.pt_sim.append(c)
+        self.stack.addWidget(p)
         v.addWidget(self.stack)
-        self.kind.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self.kind.currentIndexChanged.connect(
+            lambda: self.stack.setCurrentIndex(self._page(self.kind.currentData())))
+        if source is not None:
+            self._load(source)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+    @staticmethod
+    def _page(kind) -> int:
+        return {"tc08": 0, "pt104": 1, "sim_tc08": 2, "sim_pt104": 3}.get(kind, 0)
+
+    @staticmethod
+    def _pick(combo, data):
+        i = combo.findData(data)
+        combo.setCurrentIndex(max(0, i))
+
+    def _load(self, src):
+        """Show the settings of an existing logger; its type can't be changed."""
+        kind = source_kind(src)
+        self._pick(self.kind, kind)
+        self.kind.setEnabled(False)
+        self.stack.setCurrentIndex(self._page(kind))
+        self._pick(self.mains, bool(getattr(src, "sixty_hz", False)))
+        if kind == "tc08":
+            for ch, c in enumerate(self.tc, 1):
+                self._pick(c, src.types.get(ch, ""))
+        elif kind in ("pt104", "sim_pt104"):
+            combos = self.pt if kind == "pt104" else self.pt_sim
+            for ch, c in enumerate(combos, 1):
+                self._pick(c, src.modes.get(ch, ""))
+            if kind == "pt104":
+                if self.port.findData(src.port) < 0:
+                    self.port.insertItem(0, src.port, src.port)
+                self._pick(self.port, src.port)
 
     def make_source(self):
         kind = self.kind.currentData()
@@ -162,7 +222,10 @@ class AddLoggerDialog(QDialog):
             return PicoPT104Serial(port, modes, sixty)
         if kind == "sim_tc08":
             return SimulatedTC08()
-        return simulated_pt104()
+        modes = {i + 1: c.currentData() for i, c in enumerate(self.pt_sim) if c.currentData()}
+        if not modes:
+            raise ValueError("Turn on at least one channel")
+        return simulated_pt104(modes=modes)
 
 
 class LoggersDialog(QDialog):
@@ -180,6 +243,11 @@ class LoggersDialog(QDialog):
         b = QPushButton("Add...")
         b.clicked.connect(self._add)
         h.addWidget(b)
+        self.btn_edit = QPushButton("Edit...")
+        self.btn_edit.setToolTip("Change channel types, COM port or mains frequency "
+                                 "(you can also double-click a logger)")
+        self.btn_edit.clicked.connect(self._edit)
+        h.addWidget(self.btn_edit)
         b = QPushButton("Remove")
         b.clicked.connect(self._remove)
         h.addWidget(b)
@@ -188,15 +256,20 @@ class LoggersDialog(QDialog):
         bb.rejected.connect(self.accept)
         h.addWidget(bb)
         v.addLayout(h)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.itemDoubleClicked.connect(lambda _: self._edit())
         hub.channels_changed.connect(self._fill)
         self._fill()
 
     def _fill(self):
+        row = self.list.currentRow()
         self.list.clear()
         for src in self.hub.sources():
             names = self.hub._names.get(src)
             self.list.addItem(f"{src.describe()}  -  "
                               f"{', '.join(names) if names else 'opening / not open'}")
+        if self.list.count():
+            self.list.setCurrentRow(min(max(row, 0), self.list.count() - 1))
 
     def _add(self):
         dlg = AddLoggerDialog(self, self.include_sim, self.used_ports_fn())
@@ -209,6 +282,26 @@ class LoggersDialog(QDialog):
             return
         self.hub.add(src)
         self._fill()
+
+    def _edit(self):
+        i = self.list.currentRow()
+        srcs = self.hub.sources()
+        if not 0 <= i < len(srcs):
+            QMessageBox.information(self, "Probe loggers", "Pick a logger in the list first.")
+            return
+        old = srcs[i]
+        own = {getattr(old, "port", "")}
+        dlg = AddLoggerDialog(self, self.include_sim, self.used_ports_fn() - own, source=old)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        try:
+            new = dlg.make_source()
+        except ValueError as e:
+            QMessageBox.warning(self, "Edit probe logger", str(e))
+            return
+        self.hub.replace(old, new)
+        self._fill()
+        self.list.setCurrentRow(self.list.count() - 1)
 
     def _remove(self):
         i = self.list.currentRow()
